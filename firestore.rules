@@ -37,11 +37,43 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == userId && request.auth.token.firebase.sign_in_provider != 'anonymous';
     }
 
+    function isPrimarySuperAdmin() {
+      return isEmailVerified() && request.auth.token.email == 'jrenghaha2@gmail.com';
+    }
+
+    function isSuperAdmin() {
+      return isPrimarySuperAdmin()
+        || (isEmailVerified() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
     function isAdmin() {
-      return isEmailVerified() && (
-        request.auth.token.email == 'ZiednaB@gmail.com' ||
-        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
-      );
+      return isSuperAdmin();
+    }
+
+    function emailWhitelistId() {
+      return request.auth.token.email.lower().replace('[^a-z0-9]', '_');
+    }
+
+    function isWhitelistModeActive() {
+      return exists(/databases/$(database)/documents/system/accessControl)
+        && get(/databases/$(database)/documents/system/accessControl).data.whitelistEnabled == true;
+    }
+
+    function isUserWhitelisted(userId) {
+      return isSuperAdmin()
+        || !isWhitelistModeActive()
+        || (
+          isSignedIn()
+          && request.auth.token.firebase.sign_in_provider != 'anonymous'
+          && 'email' in request.auth.token
+          && request.auth.token.email is string
+          && exists(/databases/$(database)/documents/whitelist/$(emailWhitelistId()))
+        )
+        || (
+          exists(/databases/$(database)/documents/users/$(userId))
+          && 'whitelisted' in get(/databases/$(database)/documents/users/$(userId)).data
+          && get(/databases/$(database)/documents/users/$(userId)).data.whitelisted == true
+        );
     }
 
     function hasValidTier(tier) {
@@ -106,14 +138,41 @@ service cloud.firestore {
     }
 
     // ==================== ENTITY VALIDATION BLUEPRINTS ====================
+    function isValidAdminRecord(data, adminId) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'createdAt'])
+        && data.uid is string && data.uid == adminId && isValidId(data.uid)
+        && data.email is string && data.email.size() <= 120
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
+        && data.createdAt is timestamp;
+    }
+
+    function isValidAccessControl(data) {
+      return data.keys().hasAll(['whitelistEnabled', 'updatedAt'])
+        && data.keys().hasOnly(['whitelistEnabled', 'updatedAt'])
+        && data.whitelistEnabled is bool
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWhitelistEntry(data, entryId) {
+      return data.keys().hasAll(['email', 'note', 'createdAt'])
+        && data.keys().hasOnly(['email', 'note', 'createdAt'])
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 120
+        && data.email.lower().replace('[^a-z0-9]', '_') == entryId
+        && data.note is string && data.note.size() <= 100
+        && data.createdAt is timestamp;
+    }
+
     function isValidUserWorkspace(data, userId) {
       return data.keys().hasAll(['ownerId', 'displayName', 'activePlayerId', 'sfxEnabled', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['ownerId', 'displayName', 'activePlayerId', 'sfxEnabled', 'createdAt', 'updatedAt'])
-        && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid
+        && data.keys().hasOnly(['ownerId', 'displayName', 'email', 'activePlayerId', 'sfxEnabled', 'whitelisted', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == userId
         && isValidId(data.ownerId)
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
+        && (!('email' in data) || (data.email is string && data.email.size() <= 120))
         && isValidOptionalId(data.activePlayerId)
         && data.sfxEnabled is bool
+        && (!('whitelisted' in data) || data.whitelisted is bool)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -139,7 +198,7 @@ service cloud.firestore {
     function isValidGachaItem(data, userId) {
       return data.keys().hasAll(['ownerId', 'name', 'tier', 'stock', 'sortOrder', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['ownerId', 'name', 'tier', 'stock', 'sortOrder', 'createdAt', 'updatedAt'])
-        && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid
+        && data.ownerId is string && data.ownerId == userId
         && isValidId(data.ownerId)
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
         && hasValidTier(data.tier)
@@ -182,48 +241,102 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    // ==================== SYSTEM ACCESS CONTROL (PUBLIC NON-PII FLAG) ====================
+    match /system/{configId} {
+      allow get: if isValidId(configId) && configId == 'accessControl';
+      allow list: if false;
+      allow create: if isValidId(configId)
+        && configId == 'accessControl'
+        && isValidAccessControl(incoming())
+        && incoming().updatedAt == request.time
+        && isSuperAdmin();
+      allow update: if isValidId(configId)
+        && configId == 'accessControl'
+        && isValidAccessControl(incoming())
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['whitelistEnabled', 'updatedAt'])
+        && isSuperAdmin();
+      allow delete: if false;
+    }
+
+    // ==================== WHITELIST COLLECTION ====================
+    match /whitelist/{entryId} {
+      allow get: if isValidId(entryId) && (
+        (
+          isSignedIn()
+          && request.auth.token.firebase.sign_in_provider != 'anonymous'
+          && 'email' in request.auth.token
+          && request.auth.token.email is string
+          && emailWhitelistId() == entryId
+        )
+        || isSuperAdmin()
+      );
+      allow list: if isSuperAdmin();
+      allow create: if isValidId(entryId)
+        && isValidWhitelistEntry(incoming(), entryId)
+        && incoming().createdAt == request.time
+        && isSuperAdmin();
+      allow update: if false;
+      allow delete: if isValidId(entryId) && isSuperAdmin();
+    }
+
     // ==================== ADMINS COLLECTION ====================
     match /admins/{adminId} {
-      allow get: if isEmailVerified() && isValidId(adminId) && request.auth.uid == adminId;
-      allow list: if false;
-      allow create, update, delete: if false;
+      allow get: if isEmailVerified() && isValidId(adminId) && (request.auth.uid == adminId || isPrimarySuperAdmin());
+      allow list: if isPrimarySuperAdmin();
+      allow create: if isValidId(adminId)
+        && isValidAdminRecord(incoming(), adminId)
+        && incoming().createdAt == request.time
+        && isPrimarySuperAdmin();
+      allow update: if false;
+      allow delete: if isValidId(adminId) && isPrimarySuperAdmin();
     }
 
     // ==================== USER WORKSPACE (MASTER GATE) ====================
     match /users/{userId} {
-      allow get: if isVerifiedOwner(userId) && isValidId(userId);
-      allow list: if false;
+      allow get: if isValidId(userId) && (isSuperAdmin() || (isVerifiedOwner(userId) && isUserWhitelisted(userId)));
+      allow list: if isSuperAdmin();
 
       allow create: if isVerifiedOwner(userId)
         && isValidId(userId)
         && isValidUserWorkspace(incoming(), userId)
+        && incoming().ownerId == request.auth.uid
+        && (!('whitelisted' in incoming()) || incoming().whitelisted == false)
         && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time;
+        && incoming().updatedAt == request.time
+        && isUserWhitelisted(userId);
 
-      allow update: if isVerifiedOwner(userId)
-        && isValidId(userId)
+      allow update: if isValidId(userId)
         && isValidUserWorkspace(incoming(), userId)
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
           isAdmin()
-          || incoming().diff(existing()).affectedKeys().hasOnly(['activePlayerId', 'updatedAt'])
-          || incoming().diff(existing()).affectedKeys().hasOnly(['sfxEnabled', 'updatedAt'])
-          || incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt'])
-          || incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'activePlayerId', 'sfxEnabled', 'updatedAt'])
+          || (
+            isVerifiedOwner(userId)
+            && (
+              incoming().diff(existing()).affectedKeys().hasOnly(['activePlayerId', 'updatedAt'])
+              || incoming().diff(existing()).affectedKeys().hasOnly(['sfxEnabled', 'updatedAt'])
+              || incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt'])
+              || incoming().diff(existing()).affectedKeys().hasOnly(['email', 'updatedAt'])
+              || incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'updatedAt'])
+              || incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'activePlayerId', 'sfxEnabled', 'updatedAt'])
+            )
+            && isUserWhitelisted(userId)
+          )
         );
 
-      allow delete: if isVerifiedOwner(userId) && isValidId(userId);
+      allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isUserWhitelisted(userId);
 
       // -------------------- GACHA CONFIG --------------------
       match /configs/{configId} {
-        allow get: if isVerifiedOwner(userId)
-          && isValidId(userId)
+        allow get: if isValidId(userId)
           && isValidId(configId)
+          && (isSuperAdmin() || (isVerifiedOwner(userId) && isUserWhitelisted(userId)))
           && exists(/databases/$(database)/documents/users/$(userId));
 
-        allow list: if isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow list: if isSuperAdmin() || (isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid);
 
         allow create: if isVerifiedOwner(userId)
           && isValidId(userId)
@@ -231,6 +344,7 @@ service cloud.firestore {
           && isValidGachaConfig(incoming(), userId)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
+          && isUserWhitelisted(userId)
           && existsAfter(/databases/$(database)/documents/users/$(userId));
 
         allow update: if isVerifiedOwner(userId)
@@ -240,6 +354,7 @@ service cloud.firestore {
           && incoming().ownerId == existing().ownerId
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
+          && isUserWhitelisted(userId)
           && exists(/databases/$(database)/documents/users/$(userId))
           && (
             isAdmin()
@@ -254,54 +369,63 @@ service cloud.firestore {
         allow delete: if isVerifiedOwner(userId)
           && isValidId(userId)
           && isValidId(configId)
+          && isUserWhitelisted(userId)
           && exists(/databases/$(database)/documents/users/$(userId));
       }
 
       // -------------------- GACHA ITEMS & STOCK --------------------
       match /items/{itemId} {
-        allow get: if isVerifiedOwner(userId)
-          && isValidId(userId)
+        allow get: if isValidId(userId)
           && isValidId(itemId)
+          && (isSuperAdmin() || (isVerifiedOwner(userId) && isUserWhitelisted(userId)))
           && exists(/databases/$(database)/documents/users/$(userId));
 
-        allow list: if isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow list: if isSuperAdmin() || (isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid);
 
         allow create: if isVerifiedOwner(userId)
           && isValidId(userId)
           && isValidId(itemId)
           && isValidGachaItem(incoming(), userId)
+          && incoming().ownerId == request.auth.uid
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
+          && isUserWhitelisted(userId)
           && existsAfter(/databases/$(database)/documents/users/$(userId));
 
-        allow update: if isVerifiedOwner(userId)
-          && isValidId(userId)
+        allow update: if isValidId(userId)
           && isValidId(itemId)
           && isValidGachaItem(incoming(), userId)
           && incoming().ownerId == existing().ownerId
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && exists(/databases/$(database)/documents/users/$(userId))
           && (
             isAdmin()
-            || incoming().diff(existing()).affectedKeys().hasOnly(['stock', 'updatedAt'])
-            || incoming().diff(existing()).affectedKeys().hasOnly(['name', 'tier', 'stock', 'sortOrder', 'updatedAt'])
-          );
+            || (
+              isVerifiedOwner(userId)
+              && (
+                incoming().diff(existing()).affectedKeys().hasOnly(['stock', 'updatedAt'])
+                || incoming().diff(existing()).affectedKeys().hasOnly(['name', 'tier', 'stock', 'sortOrder', 'updatedAt'])
+              )
+              && isUserWhitelisted(userId)
+            )
+          )
+          && exists(/databases/$(database)/documents/users/$(userId));
 
         allow delete: if isVerifiedOwner(userId)
           && isValidId(userId)
           && isValidId(itemId)
+          && isUserWhitelisted(userId)
           && exists(/databases/$(database)/documents/users/$(userId));
       }
 
       // -------------------- GACHA PLAYERS --------------------
       match /players/{playerId} {
-        allow get: if isVerifiedOwner(userId)
-          && isValidId(userId)
+        allow get: if isValidId(userId)
           && isValidId(playerId)
+          && (isSuperAdmin() || (isVerifiedOwner(userId) && isUserWhitelisted(userId)))
           && exists(/databases/$(database)/documents/users/$(userId));
 
-        allow list: if isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow list: if isSuperAdmin() || (isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid);
 
         allow create: if isVerifiedOwner(userId)
           && isValidId(userId)
@@ -309,6 +433,7 @@ service cloud.firestore {
           && isValidGachaPlayer(incoming(), userId)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
+          && isUserWhitelisted(userId)
           && existsAfter(/databases/$(database)/documents/users/$(userId));
 
         allow update: if isVerifiedOwner(userId)
@@ -318,6 +443,7 @@ service cloud.firestore {
           && incoming().ownerId == existing().ownerId
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
+          && isUserWhitelisted(userId)
           && exists(/databases/$(database)/documents/users/$(userId))
           && (
             isAdmin()
@@ -329,23 +455,25 @@ service cloud.firestore {
         allow delete: if isVerifiedOwner(userId)
           && isValidId(userId)
           && isValidId(playerId)
+          && isUserWhitelisted(userId)
           && exists(/databases/$(database)/documents/users/$(userId));
       }
 
       // -------------------- PULL HISTORY (IMMUTABLE) --------------------
       match /history/{entryId} {
-        allow get: if isVerifiedOwner(userId)
-          && isValidId(userId)
+        allow get: if isValidId(userId)
           && isValidId(entryId)
+          && (isSuperAdmin() || (isVerifiedOwner(userId) && isUserWhitelisted(userId)))
           && exists(/databases/$(database)/documents/users/$(userId));
 
-        allow list: if isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow list: if isSuperAdmin() || (isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid);
 
         allow create: if isVerifiedOwner(userId)
           && isValidId(userId)
           && isValidId(entryId)
           && isValidHistoryEntry(incoming(), userId)
           && incoming().createdAt == request.time
+          && isUserWhitelisted(userId)
           && existsAfter(/databases/$(database)/documents/users/$(userId))
           && existsAfter(/databases/$(database)/documents/users/$(userId)/players/$(incoming().playerId));
 
@@ -354,6 +482,7 @@ service cloud.firestore {
         allow delete: if isVerifiedOwner(userId)
           && isValidId(userId)
           && isValidId(entryId)
+          && isUserWhitelisted(userId)
           && exists(/databases/$(database)/documents/users/$(userId));
       }
     }

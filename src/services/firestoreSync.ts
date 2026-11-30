@@ -3,6 +3,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocs,
   onSnapshot,
   query,
   serverTimestamp,
@@ -14,6 +15,8 @@ import {
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import {
+  AccessControlState,
+  AdminRecord,
   CONFIG_VERSION,
   DEFAULT_CONFIG,
   DEFAULT_ITEMS,
@@ -25,13 +28,20 @@ import {
   GachaPlayer,
   GachaRates,
   HistoryEntry,
+  PRIMARY_SUPERADMIN_EMAIL,
   PricingBundle,
+  SuperAdminAccountSummary,
   Tier,
   TierCounts,
   TIERS,
   UserWorkspace,
+  WhitelistEntry,
 } from '../types/gacha';
 import { makeSafeDocId } from '../utils/gachaEngine';
+
+export function emailToWhitelistId(email: string): string {
+  return (email || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '_').slice(0, 128);
+}
 
 function clampInt(val: number, min: number, max: number): number {
   const n = Math.round(Number(val) || 0);
@@ -81,9 +91,16 @@ function sanitizeBundles(bundles: PricingBundle[]): PricingBundle[] {
     .sort((a, b) => a.qty - b.qty);
 }
 
-export async function ensureUserWorkspace(uid: string, displayName: string): Promise<boolean> {
+export async function ensureUserWorkspace(
+  uid: string,
+  displayName: string,
+  email?: string | null
+): Promise<boolean> {
   const userPath = `users/${uid}`;
   const userRef = doc(db, 'users', uid);
+  const safeEmail = (email || '').trim().toLowerCase().slice(0, 120);
+  const safeName = (displayName || safeEmail.split('@')[0] || 'Operator').trim().slice(0, 100) || 'Operator';
+
   let snap;
   try {
     snap = await getDoc(userRef);
@@ -92,16 +109,27 @@ export async function ensureUserWorkspace(uid: string, displayName: string): Pro
   }
 
   if (snap.exists()) {
+    const existingData = snap.data();
+    if (safeEmail && existingData.email !== safeEmail) {
+      try {
+        await updateDoc(userRef, {
+          email: safeEmail,
+          updatedAt: serverTimestamp(),
+        });
+      } catch {
+        // non-fatal backfill
+      }
+    }
     return false;
   }
 
-  const safeName = (displayName || 'Operator').trim().slice(0, 100) || 'Operator';
   const demoPlayerId = 'player_demo';
   const batch = writeBatch(db);
 
   batch.set(userRef, {
     ownerId: uid,
     displayName: safeName,
+    email: safeEmail,
     activePlayerId: demoPlayerId,
     sfxEnabled: true,
     createdAt: serverTimestamp(),
@@ -194,8 +222,10 @@ export function subscribeWorkspace(uid: string, handlers: WorkspaceSubscriptionH
         handlers.onWorkspace({
           ownerId: String(d.ownerId || uid),
           displayName: String(d.displayName || 'Operator'),
+          email: typeof d.email === 'string' ? d.email : '',
           activePlayerId: String(d.activePlayerId || ''),
           sfxEnabled: typeof d.sfxEnabled === 'boolean' ? d.sfxEnabled : true,
+          whitelisted: Boolean(d.whitelisted),
         });
       },
       wrapErr(OperationType.GET, `users/${uid}`)
@@ -427,6 +457,20 @@ export async function setCloudItemStock(uid: string, itemId: string, newStock: n
   try {
     await updateDoc(doc(db, 'users', uid, 'items', itemId), {
       stock: clampInt(newStock, 0, 1000000),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function renameCloudItem(uid: string, itemId: string, newName: string): Promise<void> {
+  const safeName = newName.trim().slice(0, 100);
+  if (!safeName) return;
+  const path = `users/${uid}/items/${itemId}`;
+  try {
+    await updateDoc(doc(db, 'users', uid, 'items', itemId), {
+      name: safeName,
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
@@ -865,5 +909,406 @@ export async function importLocalSnapshotToCloud(
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+// ==================== SUPERADMIN RBAC & MULTI-ACCOUNT INSPECTOR ====================
+
+export async function checkSuperAdminStatus(
+  uid: string,
+  email: string | null | undefined,
+  emailVerified: boolean
+): Promise<{ isSuperAdmin: boolean; isPrimary: boolean }> {
+  const normalizedEmail = (email || '').trim().toLowerCase();
+  if (emailVerified && normalizedEmail === PRIMARY_SUPERADMIN_EMAIL) {
+    return { isSuperAdmin: true, isPrimary: true };
+  }
+  if (!emailVerified || !uid) {
+    return { isSuperAdmin: false, isPrimary: false };
+  }
+  try {
+    const adminSnap = await getDoc(doc(db, 'admins', uid));
+    if (adminSnap.exists()) {
+      return { isSuperAdmin: true, isPrimary: false };
+    }
+  } catch {
+    // Non-admin or denied
+  }
+  return { isSuperAdmin: false, isPrimary: false };
+}
+
+export function subscribeAccessControl(
+  onChange: (state: AccessControlState) => void,
+  onReady?: () => void
+): Unsubscribe {
+  return onSnapshot(
+    doc(db, 'system', 'accessControl'),
+    (snap) => {
+      if (!snap.exists()) {
+        onChange({ whitelistEnabled: false });
+      } else {
+        const d = snap.data();
+        onChange({ whitelistEnabled: Boolean(d.whitelistEnabled) });
+      }
+      onReady?.();
+    },
+    () => {
+      // Fallback safely if network hiccups
+      onReady?.();
+    }
+  );
+}
+
+export async function setGlobalWhitelistMode(enabled: boolean): Promise<void> {
+  const path = 'system/accessControl';
+  try {
+    await setDoc(doc(db, 'system', 'accessControl'), {
+      whitelistEnabled: Boolean(enabled),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function checkUserWhitelistOnce(uid: string, email: string | null | undefined): Promise<boolean> {
+  const normalizedEmail = (email || '').trim().toLowerCase();
+  if (normalizedEmail) {
+    const entryId = emailToWhitelistId(normalizedEmail);
+    if (entryId) {
+      try {
+        const wlSnap = await getDoc(doc(db, 'whitelist', entryId));
+        if (wlSnap.exists()) return true;
+      } catch {
+        // ignore denied or missing
+      }
+    }
+  }
+  if (uid) {
+    try {
+      const userSnap = await getDoc(doc(db, 'users', uid));
+      if (userSnap.exists() && Boolean(userSnap.data().whitelisted)) {
+        return true;
+      }
+    } catch {
+      // permission-denied when whitelist is active and user is not whitelisted
+    }
+  }
+  return false;
+}
+
+export function subscribeUserWhitelistStatus(
+  uid: string,
+  email: string | null | undefined,
+  onChange: (whitelisted: boolean) => void
+): Unsubscribe {
+  const unsubs: Unsubscribe[] = [];
+  let byEmail = false;
+  let byUserDoc = false;
+
+  const emit = () => {
+    onChange(byEmail || byUserDoc);
+  };
+
+  const normalizedEmail = (email || '').trim().toLowerCase();
+  const entryId = normalizedEmail ? emailToWhitelistId(normalizedEmail) : '';
+  if (entryId) {
+    unsubs.push(
+      onSnapshot(
+        doc(db, 'whitelist', entryId),
+        (snap) => {
+          byEmail = snap.exists();
+          emit();
+        },
+        () => {
+          byEmail = false;
+          emit();
+        }
+      )
+    );
+  }
+
+  if (uid) {
+    unsubs.push(
+      onSnapshot(
+        doc(db, 'users', uid),
+        (snap) => {
+          byUserDoc = snap.exists() && Boolean(snap.data().whitelisted);
+          emit();
+        },
+        () => {
+          byUserDoc = false;
+          emit();
+        }
+      )
+    );
+  }
+
+  return () => {
+    unsubs.forEach((u) => u());
+  };
+}
+
+export async function fetchAllAccountsForSuperAdmin(isPrimary: boolean): Promise<{
+  accounts: SuperAdminAccountSummary[];
+  adminRecords: AdminRecord[];
+  whitelistEntries: WhitelistEntry[];
+  whitelistEnabled: boolean;
+}> {
+  const usersPath = 'users';
+  let userSnaps;
+  try {
+    userSnaps = await getDocs(collection(db, 'users'));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, usersPath);
+  }
+
+  let adminRecords: AdminRecord[] = [];
+  const extraAdminUidSet = new Set<string>();
+  if (isPrimary) {
+    try {
+      const adminSnaps = await getDocs(collection(db, 'admins'));
+      adminRecords = adminSnaps.docs.map((d) => {
+        const data = d.data();
+        extraAdminUidSet.add(d.id);
+        return {
+          uid: d.id,
+          email: String(data.email || ''),
+          displayName: String(data.displayName || 'Superadmin'),
+        };
+      });
+    } catch {
+      // ignore if empty or restricted
+    }
+  }
+
+  let whitelistEnabled = false;
+  try {
+    const acSnap = await getDoc(doc(db, 'system', 'accessControl'));
+    if (acSnap.exists()) {
+      whitelistEnabled = Boolean(acSnap.data().whitelistEnabled);
+    }
+  } catch {
+    // default false
+  }
+
+  let whitelistEntries: WhitelistEntry[] = [];
+  const whitelistIdSet = new Set<string>();
+  try {
+    const wlSnaps = await getDocs(collection(db, 'whitelist'));
+    whitelistEntries = wlSnaps.docs
+      .map((d) => {
+        const data = d.data();
+        whitelistIdSet.add(d.id);
+        return {
+          id: d.id,
+          email: String(data.email || ''),
+          note: String(data.note || ''),
+        };
+      })
+      .sort((a, b) => a.email.localeCompare(b.email));
+  } catch {
+    // ignore if empty
+  }
+
+  const accounts = await Promise.all(
+    userSnaps.docs.map(async (uDoc): Promise<SuperAdminAccountSummary> => {
+      const uData = uDoc.data();
+      const targetUid = uDoc.id;
+      const email = typeof uData.email === 'string' ? uData.email : '';
+      const displayName = String(uData.displayName || 'Operator');
+
+      const [cfgSnap, itemsSnap, playersSnap, histSnap] = await Promise.all([
+        getDoc(doc(db, 'users', targetUid, 'configs', 'main')).catch(() => null),
+        getDocs(collection(db, 'users', targetUid, 'items')).catch(() => null),
+        getDocs(collection(db, 'users', targetUid, 'players')).catch(() => null),
+        getDocs(collection(db, 'users', targetUid, 'history')).catch(() => null),
+      ]);
+
+      let config: GachaConfig | null = null;
+      if (cfgSnap && cfgSnap.exists()) {
+        const d = cfgSnap.data();
+        config = {
+          configVersion: String(d.configVersion || CONFIG_VERSION),
+          rates: sanitizeRates(d.rates || DEFAULT_CONFIG.rates),
+          pity: sanitizePity(d.pity || DEFAULT_CONFIG.pity),
+          singlePrice: clampInt(d.singlePrice ?? DEFAULT_CONFIG.singlePrice, 0, 100000000),
+          bundles: sanitizeBundles(Array.isArray(d.bundles) ? d.bundles : DEFAULT_CONFIG.bundles),
+          bgBlur: clampInt(d.bgBlur ?? DEFAULT_CONFIG.bgBlur, 0, 30),
+          bgDim: clampInt(d.bgDim ?? DEFAULT_CONFIG.bgDim, 0, 90),
+          bgUrl: typeof d.bgUrl === 'string' ? d.bgUrl.slice(0, 500) : '',
+          qrUrl: typeof d.qrUrl === 'string' ? d.qrUrl.slice(0, 500) : '',
+        };
+      }
+
+      let totalStock = 0;
+      const itemsCount = itemsSnap ? itemsSnap.size : 0;
+      itemsSnap?.docs.forEach((docSnap) => {
+        totalStock += clampInt(docSnap.data().stock ?? 0, 0, 1000000);
+      });
+
+      let totalPulls = 0;
+      let totalRevenue = 0;
+      const playersCount = playersSnap ? playersSnap.size : 0;
+      playersSnap?.docs.forEach((docSnap) => {
+        const pd = docSnap.data();
+        totalPulls += clampInt(pd.totalPulls ?? 0, 0, 10000000);
+        totalRevenue += clampInt(pd.totalSpending ?? 0, 0, 1000000000000);
+      });
+
+      const historyCount = histSnap ? histSnap.size : 0;
+      const isPrimarySuperAdmin = email.toLowerCase() === PRIMARY_SUPERADMIN_EMAIL;
+      const isExtraSuperAdmin = extraAdminUidSet.has(targetUid);
+      const emailKey = email ? emailToWhitelistId(email) : '';
+      const whitelisted =
+        isPrimarySuperAdmin || isExtraSuperAdmin || Boolean(uData.whitelisted) || (Boolean(emailKey) && whitelistIdSet.has(emailKey));
+
+      return {
+        uid: targetUid,
+        displayName,
+        email,
+        activePlayerId: String(uData.activePlayerId || ''),
+        config,
+        itemsCount,
+        totalStock,
+        playersCount,
+        totalPulls,
+        totalRevenue,
+        historyCount,
+        isPrimarySuperAdmin,
+        isExtraSuperAdmin,
+        whitelisted,
+      };
+    })
+  );
+
+  accounts.sort((a, b) => {
+    if (a.isPrimarySuperAdmin && !b.isPrimarySuperAdmin) return -1;
+    if (!a.isPrimarySuperAdmin && b.isPrimarySuperAdmin) return 1;
+    return b.totalRevenue - a.totalRevenue || b.totalPulls - a.totalPulls || a.displayName.localeCompare(b.displayName);
+  });
+
+  return { accounts, adminRecords, whitelistEntries, whitelistEnabled };
+}
+
+export async function setAccountWhitelistStatus(
+  targetUid: string,
+  email: string,
+  displayName: string,
+  enabled: boolean
+): Promise<void> {
+  const path = `users/${targetUid}`;
+  const normalizedEmail = (email || '').trim().toLowerCase().slice(0, 120);
+  const entryId = normalizedEmail ? emailToWhitelistId(normalizedEmail) : '';
+
+  try {
+    let wlAlreadyExists = false;
+    if (enabled && entryId) {
+      const existingWl = await getDoc(doc(db, 'whitelist', entryId)).catch(() => null);
+      wlAlreadyExists = Boolean(existingWl && existingWl.exists());
+    }
+
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'users', targetUid), {
+      whitelisted: Boolean(enabled),
+      updatedAt: serverTimestamp(),
+    });
+
+    if (entryId) {
+      const wlRef = doc(db, 'whitelist', entryId);
+      if (enabled && !wlAlreadyExists) {
+        batch.set(wlRef, {
+          email: normalizedEmail,
+          note: (displayName || '').trim().slice(0, 100),
+          createdAt: serverTimestamp(),
+        });
+      } else if (!enabled) {
+        batch.delete(wlRef);
+      }
+    }
+
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function addEmailToWhitelist(
+  email: string,
+  note: string,
+  matchingUid?: string
+): Promise<void> {
+  const normalizedEmail = (email || '').trim().toLowerCase().slice(0, 120);
+  const entryId = emailToWhitelistId(normalizedEmail);
+  if (!normalizedEmail || !normalizedEmail.includes('@') || !entryId) {
+    throw new Error('Format email tidak valid.');
+  }
+  const path = `whitelist/${entryId}`;
+  try {
+    const existingWl = await getDoc(doc(db, 'whitelist', entryId)).catch(() => null);
+    const batch = writeBatch(db);
+    if (!existingWl || !existingWl.exists()) {
+      batch.set(doc(db, 'whitelist', entryId), {
+        email: normalizedEmail,
+        note: (note || '').trim().slice(0, 100),
+        createdAt: serverTimestamp(),
+      });
+    }
+    if (matchingUid) {
+      batch.update(doc(db, 'users', matchingUid), {
+        whitelisted: true,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function removeEmailFromWhitelist(
+  entryId: string,
+  matchingUid?: string
+): Promise<void> {
+  const path = `whitelist/${entryId}`;
+  try {
+    const batch = writeBatch(db);
+    batch.delete(doc(db, 'whitelist', entryId));
+    if (matchingUid) {
+      batch.update(doc(db, 'users', matchingUid), {
+        whitelisted: false,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function grantSuperAdminRole(
+  targetUid: string,
+  email: string,
+  displayName: string
+): Promise<void> {
+  const path = `admins/${targetUid}`;
+  try {
+    await setDoc(doc(db, 'admins', targetUid), {
+      uid: targetUid,
+      email: (email || '').trim().toLowerCase().slice(0, 120),
+      displayName: (displayName || 'Superadmin').trim().slice(0, 100) || 'Superadmin',
+      createdAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function revokeSuperAdminRole(targetUid: string): Promise<void> {
+  const path = `admins/${targetUid}`;
+  try {
+    await deleteDoc(doc(db, 'admins', targetUid));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
   }
 }

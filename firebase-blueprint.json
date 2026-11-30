@@ -18,6 +18,11 @@
           "maxLength": 100,
           "description": "Display name of the operator."
         },
+        "email": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Email address of the account owner (PII isolated to owner and Superadmin)."
+        },
         "activePlayerId": {
           "type": "string",
           "maxLength": 128,
@@ -27,6 +32,10 @@
         "sfxEnabled": {
           "type": "boolean",
           "description": "Whether Web Audio SFX is enabled across synced devices."
+        },
+        "whitelisted": {
+          "type": "boolean",
+          "description": "Per-account whitelist status managed exclusively by Superadmins."
         },
         "createdAt": {
           "type": "string",
@@ -271,7 +280,7 @@
     },
     "AdminRecord": {
       "title": "AdminRecord",
-      "description": "Trusted server-managed admin registry (read-only by own UID, immutable from client).",
+      "description": "Superadmin registry managed exclusively by the Primary Superadmin (jrenghaha2@gmail.com).",
       "type": "object",
       "properties": {
         "uid": {
@@ -279,10 +288,66 @@
           "minLength": 1,
           "maxLength": 128,
           "pattern": "^[a-zA-Z0-9_\\-]+$",
-          "description": "Admin user UID."
+          "description": "Superadmin user UID."
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Email of the promoted superadmin."
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 100,
+          "description": "Display name of the promoted superadmin."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when superadmin role was granted."
         }
       },
-      "required": ["uid"]
+      "required": ["uid", "email", "displayName", "createdAt"]
+    },
+    "AccessControlConfig": {
+      "title": "AccessControlConfig",
+      "description": "Global non-PII access control toggle managed by Superadmins to enforce Whitelist Mode and disable Offline Mode.",
+      "type": "object",
+      "properties": {
+        "whitelistEnabled": {
+          "type": "boolean",
+          "description": "When true, offline mode is disabled and only Superadmins and whitelisted accounts can enter."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when whitelist mode was last toggled."
+        }
+      },
+      "required": ["whitelistEnabled", "updatedAt"]
+    },
+    "WhitelistEntry": {
+      "title": "WhitelistEntry",
+      "description": "Email-based whitelist registry managed exclusively by Superadmins (PII isolated to Superadmin and matching account).",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 120,
+          "description": "Normalized lowercase email address allowed when Whitelist Mode is active."
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 100,
+          "description": "Optional label or booth name for this whitelisted email."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the email was whitelisted."
+        }
+      },
+      "required": ["email", "note", "createdAt"]
     }
   },
   "firestore": {
@@ -308,7 +373,15 @@
     },
     "/admins/{adminId}": {
       "schema": { "$ref": "#/entities/AdminRecord" },
-      "description": "Read-only admin registry managed out-of-band."
+      "description": "Superadmin registry managed by the Primary Superadmin."
+    },
+    "/system/{configId}": {
+      "schema": { "$ref": "#/entities/AccessControlConfig" },
+      "description": "Public non-PII system configuration (accessControl whitelist toggle)."
+    },
+    "/whitelist/{entryId}": {
+      "schema": { "$ref": "#/entities/WhitelistEntry" },
+      "description": "Email whitelist entries managed by Superadmins."
     }
   }
 }

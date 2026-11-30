@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Check, Pencil, X } from 'lucide-react';
 import {
   GachaConfig,
   GachaItem,
@@ -40,6 +41,7 @@ interface AdminModalProps {
   onSaveQrUrl: (qrUrl: string) => Promise<void> | void;
   onSetLocalQr: (dataUrl: string) => void;
   onSetItemStock: (itemId: string, stock: number) => void;
+  onRenameItem: (itemId: string, newName: string) => Promise<void> | void;
   onAddItem: (name: string, tier: Tier, stock: number) => Promise<void> | void;
   onRemoveItem: (itemId: string, itemName: string) => void;
   onResetHistoryOnly: () => Promise<void> | void;
@@ -84,6 +86,7 @@ export const AdminModal: React.FC<AdminModalProps> = ({
   onSaveQrUrl,
   onSetLocalQr,
   onSetItemStock,
+  onRenameItem,
   onAddItem,
   onRemoveItem,
   onResetHistoryOnly,
@@ -114,6 +117,11 @@ export const AdminModal: React.FC<AdminModalProps> = ({
   const [newItemTier, setNewItemTier] = useState<Tier>('COMMON');
   const [newItemName, setNewItemName] = useState('');
   const [newItemStock, setNewItemStock] = useState<string>('10');
+
+  // Inline item rename state
+  const [editingItemId, setEditingItemId] = useState<string | null>(null);
+  const [editingItemName, setEditingItemName] = useState('');
+  const [renameBusy, setRenameBusy] = useState(false);
 
   // Pity draft
   const [pityDraft, setPityDraft] = useState<GachaPity>({ ...config.pity });
@@ -152,6 +160,8 @@ export const AdminModal: React.FC<AdminModalProps> = ({
     setBgUrlDraft(config.bgUrl || '');
     setQrUrlDraft(config.qrUrl || '');
     setResetConfirmText('');
+    setEditingItemId(null);
+    setEditingItemName('');
   }, [isOpen, config]);
 
   // Derived rates sum
@@ -302,6 +312,41 @@ export const AdminModal: React.FC<AdminModalProps> = ({
     await onAddItem(trimmed, newItemTier, stk);
     setNewItemName('');
     setNewItemStock('10');
+  };
+
+  const startEditingItem = (it: GachaItem) => {
+    sfxPlay('click');
+    setEditingItemId(it.id);
+    setEditingItemName(it.name);
+  };
+
+  const cancelEditingItem = () => {
+    setEditingItemId(null);
+    setEditingItemName('');
+  };
+
+  const commitRenameItem = async (it: GachaItem) => {
+    const trimmed = editingItemName.trim();
+    if (!trimmed) {
+      onShowAlert('Nama Kosong', 'Nama item tidak boleh kosong.');
+      return;
+    }
+    if (trimmed === it.name) {
+      cancelEditingItem();
+      return;
+    }
+    if (items.some((other) => other.id !== it.id && other.name.toLowerCase() === trimmed.toLowerCase())) {
+      onShowAlert('Nama Duplikat', `Item "${trimmed}" sudah ada di daftar.`);
+      return;
+    }
+    sfxPlay('click');
+    setRenameBusy(true);
+    try {
+      await onRenameItem(it.id, trimmed);
+      cancelEditingItem();
+    } finally {
+      setRenameBusy(false);
+    }
   };
 
   const handleSavePityClick = async () => {
@@ -725,11 +770,69 @@ export const AdminModal: React.FC<AdminModalProps> = ({
                     {tierItems.length === 0 ? (
                       <div className="text-[11px] text-neutral-500 pl-2">Belum ada item di tier ini.</div>
                     ) : (
-                      tierItems.map((it) => (
+                      tierItems.map((it) => {
+                        const isEditing = editingItemId === it.id;
+                        return (
                         <div key={it.id} className="admin-row flex flex-wrap items-center justify-between gap-2">
-                          <span className="text-xs font-bold text-white flex-1 min-w-[120px] truncate">
-                            {it.name}
-                          </span>
+                          {isEditing ? (
+                            <div className="flex items-center gap-1.5 flex-1 min-w-[160px]">
+                              <input
+                                type="text"
+                                value={editingItemName}
+                                onChange={(e) => setEditingItemName(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    e.preventDefault();
+                                    void commitRenameItem(it);
+                                  } else if (e.key === 'Escape') {
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                    cancelEditingItem();
+                                  }
+                                }}
+                                maxLength={100}
+                                autoFocus
+                                disabled={renameBusy}
+                                className="admin-input flex-1 !py-1 text-xs"
+                              />
+                              <button
+                                type="button"
+                                disabled={renameBusy || !editingItemName.trim()}
+                                onClick={() => void commitRenameItem(it)}
+                                title="Simpan nama"
+                                className="btn-press w-7 h-7 bg-emerald-500/20 hover:bg-emerald-500/35 border border-emerald-500/50 text-emerald-300 flex items-center justify-center shrink-0 disabled:opacity-40"
+                              >
+                                <Check className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={renameBusy}
+                                onClick={() => {
+                                  sfxPlay('click');
+                                  cancelEditingItem();
+                                }}
+                                title="Batal"
+                                className="btn-press w-7 h-7 bg-neutral-800 hover:bg-neutral-700 border border-neutral-600 text-neutral-300 flex items-center justify-center shrink-0"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          ) : (
+                            <div className="flex items-center gap-1.5 flex-1 min-w-[120px]">
+                              <span className="text-xs font-bold text-white truncate">
+                                {it.name}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => startEditingItem(it)}
+                                title="Edit nama item"
+                                aria-label={`Edit nama ${it.name}`}
+                                className="btn-press p-1 rounded-sm text-neutral-400 hover:text-orange-400 hover:bg-orange-500/15 transition shrink-0"
+                              >
+                                <Pencil className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          )}
                           <div className="flex items-center gap-1.5">
                             <button
                               type="button"
@@ -772,7 +875,8 @@ export const AdminModal: React.FC<AdminModalProps> = ({
                             </button>
                           </div>
                         </div>
-                      ))
+                        );
+                      })
                     )}
                   </div>
                 );

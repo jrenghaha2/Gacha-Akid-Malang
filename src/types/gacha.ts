@@ -8,6 +8,8 @@ export const PITY_TIERS: PityTier[] = ['LEGENDARY', 'EPIC', 'SR', 'RARE', 'UNCOM
 
 export const CONFIG_VERSION = 'akid-malang-v2';
 
+export const PRIMARY_SUPERADMIN_EMAIL = 'jrenghaha2@gmail.com';
+
 export const TIER_LABEL: Record<Tier, string> = {
   LEGENDARY: 'Legendary',
   EPIC: 'Epic',
@@ -152,8 +154,43 @@ export interface PullResultItem {
 export interface UserWorkspace {
   ownerId: string;
   displayName: string;
+  email?: string;
   activePlayerId: string;
   sfxEnabled: boolean;
+  whitelisted?: boolean;
+}
+
+export interface AdminRecord {
+  uid: string;
+  email: string;
+  displayName: string;
+}
+
+export interface WhitelistEntry {
+  id: string;
+  email: string;
+  note: string;
+}
+
+export interface AccessControlState {
+  whitelistEnabled: boolean;
+}
+
+export interface SuperAdminAccountSummary {
+  uid: string;
+  displayName: string;
+  email: string;
+  activePlayerId: string;
+  config: GachaConfig | null;
+  itemsCount: number;
+  totalStock: number;
+  playersCount: number;
+  totalPulls: number;
+  totalRevenue: number;
+  historyCount: number;
+  isPrimarySuperAdmin: boolean;
+  isExtraSuperAdmin: boolean;
+  whitelisted: boolean;
 }
 
 export const RATE_PRESETS: Record<'hemat' | 'seimbang' | 'meriah', GachaRates> = {

@@ -9,9 +9,10 @@ import {
   updateProfile,
   User,
 } from 'firebase/auth';
-import { Cloud, CloudOff, LogIn, Volume2, VolumeX } from 'lucide-react';
+import { Cloud, CloudOff, Crown, Lock, LogIn, LogOut, RefreshCw, Volume2, VolumeX } from 'lucide-react';
 import { auth, googleProvider } from './firebase';
 import {
+  AccessControlState,
   DEFAULT_CONFIG,
   DEFAULT_ITEMS,
   DEFAULT_STOCK_BY_NAME,
@@ -41,16 +42,21 @@ import {
 import { setSfxEnabledGlobal, sfxPlay } from './utils/sfx';
 import {
   addCloudItem,
+  checkSuperAdminStatus,
+  checkUserWhitelistOnce,
   commitCloudCommonChoice,
   commitCloudPull,
   createCloudPlayer,
   ensureUserWorkspace,
   importLocalSnapshotToCloud,
   removeCloudItem,
+  renameCloudItem,
   resetCloudEntireWorkspace,
   resetCloudHistoryOnly,
   resetCloudStockToDefault,
   setCloudItemStock,
+  subscribeAccessControl,
+  subscribeUserWhitelistStatus,
   subscribeWorkspace,
   updateCloudBgSettings,
   updateCloudPity,
@@ -82,6 +88,7 @@ import { FullHistoryModal } from './components/modals/FullHistoryModal';
 import { QrisModal } from './components/modals/QrisModal';
 import { AdminModal } from './components/modals/AdminModal';
 import { AuthSyncModal } from './components/modals/AuthSyncModal';
+import { SuperAdminModal } from './components/modals/SuperAdminModal';
 import { EmailAuthForm } from './components/EmailAuthForm';
 
 const INITIAL_DIALOG: AkDialogState = {
@@ -140,6 +147,16 @@ export default function App() {
   const [qrisModalOpen, setQrisModalOpen] = useState(false);
   const [adminModalOpen, setAdminModalOpen] = useState(false);
   const [authSyncModalOpen, setAuthSyncModalOpen] = useState(false);
+  const [superAdminModalOpen, setSuperAdminModalOpen] = useState(false);
+  const [superAdminRole, setSuperAdminRole] = useState<{ isSuperAdmin: boolean; isPrimary: boolean }>({
+    isSuperAdmin: false,
+    isPrimary: false,
+  });
+  const [accessControl, setAccessControl] = useState<AccessControlState>({ whitelistEnabled: false });
+  const [accessControlReady, setAccessControlReady] = useState(false);
+  const [whitelistChecking, setWhitelistChecking] = useState(false);
+  const [isWhitelistedUser, setIsWhitelistedUser] = useState(true);
+  const [whitelistCheckNonce, setWhitelistCheckNonce] = useState(0);
   const [dialog, setDialog] = useState<AkDialogState>(INITIAL_DIALOG);
 
   const isCloudMode = Boolean(user);
@@ -203,7 +220,21 @@ export default function App() {
     return () => unsub();
   }, []);
 
-  // Cloud workspace bootstrap + real-time subscriptions
+  // Global Whitelist Mode listener (runs even before login so Offline Mode can be hidden immediately)
+  useEffect(() => {
+    const unsub = subscribeAccessControl(
+      (state) => {
+        setAccessControl(state);
+        if (state.whitelistEnabled) {
+          setOfflineMode(false);
+        }
+      },
+      () => setAccessControlReady(true)
+    );
+    return () => unsub();
+  }, []);
+
+  // Cloud workspace bootstrap + real-time subscriptions + Whitelist Mode gate
   useEffect(() => {
     if (!user) {
       setCloudWorkspace(null);
@@ -212,43 +243,93 @@ export default function App() {
       setCloudPlayers([]);
       setCloudHistory([]);
       setCloudLoading(false);
+      setWhitelistChecking(false);
+      setIsWhitelistedUser(true);
+      setSuperAdminRole({ isSuperAdmin: false, isPrimary: false });
+      setSuperAdminModalOpen(false);
       return;
     }
 
     let cancelled = false;
     let unsubWorkspace: (() => void) | null = null;
+    let unsubWhitelist: (() => void) | null = null;
     setCloudLoading(true);
+    setWhitelistChecking(true);
 
-    ensureUserWorkspace(user.uid, user.displayName || user.email || 'Operator')
-      .then(() => {
+    const bootstrap = async () => {
+      const role = await checkSuperAdminStatus(user.uid, user.email, user.emailVerified).catch(() => ({
+        isSuperAdmin: false,
+        isPrimary: false,
+      }));
+      if (cancelled) return;
+      setSuperAdminRole(role);
+
+      if (!role.isSuperAdmin && accessControl.whitelistEnabled) {
+        const allowed = await checkUserWhitelistOnce(user.uid, user.email);
         if (cancelled) return;
-        unsubWorkspace = subscribeWorkspace(user.uid, {
-          onWorkspace: (ws) => {
-            setCloudWorkspace(ws);
-            setCloudLoading(false);
-          },
-          onConfig: (cfg) => setCloudConfig(cfg),
-          onItems: (its) => setCloudItems(its),
-          onPlayers: (pls) => setCloudPlayers(pls),
-          onHistory: (hist) => setCloudHistory(hist),
-          onError: (err) => {
-            setCloudLoading(false);
-            reportError(err, 'Firestore Realtime');
-          },
+
+        let lastLiveAllowed = allowed;
+        unsubWhitelist = subscribeUserWhitelistStatus(user.uid, user.email, (liveAllowed) => {
+          if (cancelled) return;
+          if (liveAllowed !== lastLiveAllowed) {
+            lastLiveAllowed = liveAllowed;
+            if (liveAllowed) {
+              setIsWhitelistedUser(true);
+              setWhitelistCheckNonce((n) => n + 1);
+            } else {
+              unsubWorkspace?.();
+              unsubWorkspace = null;
+              setCloudWorkspace(null);
+              setIsWhitelistedUser(false);
+              setCloudLoading(false);
+            }
+          }
         });
-      })
-      .catch((err) => {
-        if (!cancelled) {
+
+        if (!allowed) {
+          setIsWhitelistedUser(false);
+          setWhitelistChecking(false);
           setCloudLoading(false);
-          reportError(err, 'Inisialisasi Workspace');
+          return;
         }
+      }
+
+      setIsWhitelistedUser(true);
+      setWhitelistChecking(false);
+
+      await ensureUserWorkspace(user.uid, user.displayName || user.email || 'Operator', user.email);
+      if (cancelled) return;
+
+      unsubWorkspace = subscribeWorkspace(user.uid, {
+        onWorkspace: (ws) => {
+          setCloudWorkspace(ws);
+          setCloudLoading(false);
+        },
+        onConfig: (cfg) => setCloudConfig(cfg),
+        onItems: (its) => setCloudItems(its),
+        onPlayers: (pls) => setCloudPlayers(pls),
+        onHistory: (hist) => setCloudHistory(hist),
+        onError: (err) => {
+          setCloudLoading(false);
+          reportError(err, 'Firestore Realtime');
+        },
       });
+    };
+
+    bootstrap().catch((err) => {
+      if (!cancelled) {
+        setWhitelistChecking(false);
+        setCloudLoading(false);
+        reportError(err, 'Inisialisasi Workspace');
+      }
+    });
 
     return () => {
       cancelled = true;
       unsubWorkspace?.();
+      unsubWhitelist?.();
     };
-  }, [user, reportError]);
+  }, [user, accessControl.whitelistEnabled, whitelistCheckNonce, reportError]);
 
   // Unified active data
   const config: GachaConfig = isCloudMode ? cloudConfig || DEFAULT_CONFIG : localState.config;
@@ -301,7 +382,8 @@ export default function App() {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       if (dialog.isOpen || pullOverlayActive || pendingCommonsCount > 0) return;
-      if (authSyncModalOpen) setAuthSyncModalOpen(false);
+      if (superAdminModalOpen) setSuperAdminModalOpen(false);
+      else if (authSyncModalOpen) setAuthSyncModalOpen(false);
       else if (adminModalOpen) setAdminModalOpen(false);
       else if (historyModalOpen) setHistoryModalOpen(false);
       else if (spendingModalOpen) setSpendingModalOpen(false);
@@ -315,6 +397,7 @@ export default function App() {
     dialog.isOpen,
     pullOverlayActive,
     pendingCommonsCount,
+    superAdminModalOpen,
     authSyncModalOpen,
     adminModalOpen,
     historyModalOpen,
@@ -530,6 +613,23 @@ export default function App() {
       setLocalState((prev) => ({
         ...prev,
         items: prev.items.map((it) => (it.id === itemId ? { ...it, stock: clamped } : it)),
+      }));
+    }
+  };
+
+  const handleRenameItem = async (itemId: string, newName: string) => {
+    const trimmed = newName.trim().slice(0, 100);
+    if (!trimmed) return;
+    if (user) {
+      try {
+        await renameCloudItem(user.uid, itemId, trimmed);
+      } catch (err) {
+        reportError(err, 'Ubah Nama Item');
+      }
+    } else {
+      setLocalState((prev) => ({
+        ...prev,
+        items: prev.items.map((it) => (it.id === itemId ? { ...it, name: trimmed } : it)),
       }));
     }
   };
@@ -842,8 +942,12 @@ export default function App() {
   const effectiveQrUrl = sanitizeImageUrl(localQrDataUrl) || sanitizeImageUrl(config.qrUrl || '') || defaultQrUrl;
   const isDefaultQr = !sanitizeImageUrl(localQrDataUrl) && !sanitizeImageUrl(config.qrUrl || '');
 
-  // 1. Auth Loading Screen
-  if (!authReady || (isCloudMode && cloudLoading && !cloudWorkspace)) {
+  // 1. Auth & Access Control Loading Screen
+  if (
+    !authReady ||
+    !accessControlReady ||
+    (isCloudMode && (whitelistChecking || (isWhitelistedUser && cloudLoading && !cloudWorkspace)))
+  ) {
     return (
       <div className="min-h-[100dvh] bg-[#0a0c0f] ak-grid-bg flex flex-col items-center justify-center p-6 text-center">
         <div className="ak-scanline" />
@@ -855,8 +959,78 @@ export default function App() {
     );
   }
 
-  // 2. Firebase Login Gateway (when signed out & not in offline mode)
-  if (!user && !offlineMode) {
+  // 2. Whitelist Blocked Screen (when Whitelist Mode is active & logged-in user is not whitelisted)
+  if (user && accessControl.whitelistEnabled && !superAdminRole.isSuperAdmin && !isWhitelistedUser) {
+    return (
+      <div className="min-h-[100dvh] bg-[#0a0c0f] ak-grid-bg relative flex items-center justify-center p-4 overflow-y-auto">
+        <div className="ak-scanline" />
+        <div className="relative z-10 w-full max-w-md ak-cut bg-[#12151a]/95 border border-red-500/60 shadow-2xl overflow-hidden my-4">
+          <div className="h-1.5 w-full bg-gradient-to-r from-red-600 via-orange-500 to-red-600" />
+          <div className="p-6 sm:p-7 text-center space-y-4">
+            <div className="font-mono-tech text-[10px] tracking-[0.22em] text-red-400 uppercase">
+              // ZEROTH ACCESS CONTROL // WHITELIST REQUIRED
+            </div>
+
+            <div className="mx-auto w-14 h-14 rounded-sm bg-red-500/15 border border-red-500/50 flex items-center justify-center text-red-400">
+              <Lock className="w-7 h-7" />
+            </div>
+
+            <div>
+              <h1 className="text-xl sm:text-2xl font-bold tracking-widest text-white uppercase">
+                AKSES DIBATASI
+              </h1>
+              <p className="text-xs text-neutral-400 mt-1.5 leading-relaxed">
+                <strong className="text-red-300">Mode Whitelist</strong> sedang diaktifkan oleh Superadmin. Akun Anda belum terdaftar pada daftar whitelist untuk mengakses terminal ini.
+              </p>
+            </div>
+
+            <div className="p-3 bg-[#0c0f14] border border-neutral-800 rounded-sm text-left font-mono-tech text-[11px] space-y-1">
+              <div className="text-neutral-500 text-[10px] uppercase">Akun Login Saat Ini:</div>
+              <div className="text-white font-bold truncate">{user.displayName || 'Operator'}</div>
+              <div className="text-cyan-300 truncate">{user.email || '(Tanpa email)'}</div>
+              <div className="text-neutral-500 text-[10px] truncate">UID: {user.uid}</div>
+            </div>
+
+            <p className="text-[11px] text-neutral-400">
+              Hubungi Superadmin untuk menambahkan email Anda ke daftar whitelist. Setelah disetujui, halaman ini akan otomatis terbuka.
+            </p>
+
+            <div className="space-y-2 pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  sfxPlay('click');
+                  setWhitelistCheckNonce((n) => n + 1);
+                }}
+                className="btn-press w-full py-2.5 px-4 bg-amber-400 hover:bg-amber-300 text-neutral-950 font-bold text-xs tracking-widest flex items-center justify-center gap-2"
+              >
+                <RefreshCw className="w-4 h-4" />
+                <span>CEK ULANG AKSES</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={authBusy}
+                onClick={() => {
+                  sfxPlay('click');
+                  void handleSignOut();
+                }}
+                className="btn-press w-full py-2.5 px-4 bg-red-600/20 hover:bg-red-600/35 border border-red-500/50 text-red-300 font-bold text-xs tracking-wider flex items-center justify-center gap-2"
+              >
+                <LogOut className="w-4 h-4" />
+                <span>KELUAR / GANTI AKUN</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <AkDialogModal dialog={dialog} onClose={() => setDialog(INITIAL_DIALOG)} />
+      </div>
+    );
+  }
+
+  // 3. Firebase Login Gateway (when signed out & offline mode is off or disabled by Whitelist Mode)
+  if (!user && (!offlineMode || accessControl.whitelistEnabled)) {
     return (
       <div className="min-h-[100dvh] bg-[#0a0c0f] ak-grid-bg relative flex items-center justify-center p-4 overflow-y-auto">
         <div className="ak-scanline" />
@@ -885,6 +1059,16 @@ export default function App() {
               </p>
             </div>
 
+            {accessControl.whitelistEnabled && (
+              <div className="p-3 rounded-sm bg-red-500/15 border border-red-400/50 text-left flex items-start gap-2.5 text-xs">
+                <Lock className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+                <div className="text-red-200 leading-relaxed">
+                  <strong className="text-red-300">Mode Whitelist Aktif:</strong> Wajib login menggunakan akun yang
+                  diizinkan Superadmin. Mode Offline dinonaktifkan.
+                </div>
+              </div>
+            )}
+
             <EmailAuthForm
               busy={authBusy}
               onEmailLogin={handleEmailLogin}
@@ -912,17 +1096,19 @@ export default function App() {
                 <span>{authBusy ? 'MENGHUBUNGKAN...' : 'LOGIN DENGAN GOOGLE'}</span>
               </button>
 
-              <button
-                type="button"
-                onClick={() => {
-                  sfxPlay('click');
-                  setOfflineMode(true);
-                }}
-                className="btn-press w-full py-2 px-4 bg-[#181c22] hover:bg-[#222831] border border-neutral-700 text-neutral-300 font-bold text-xs tracking-wider flex items-center justify-center gap-2"
-              >
-                <CloudOff className="w-3.5 h-3.5 text-neutral-400" />
-                <span>LANJUT MODE OFFLINE (LOKAL)</span>
-              </button>
+              {!accessControl.whitelistEnabled && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    sfxPlay('click');
+                    setOfflineMode(true);
+                  }}
+                  className="btn-press w-full py-2 px-4 bg-[#181c22] hover:bg-[#222831] border border-neutral-700 text-neutral-300 font-bold text-xs tracking-wider flex items-center justify-center gap-2"
+                >
+                  <CloudOff className="w-3.5 h-3.5 text-neutral-400" />
+                  <span>LANJUT MODE OFFLINE (LOKAL)</span>
+                </button>
+              )}
             </div>
 
             <div className="font-mono-tech text-[10px] text-neutral-500 pt-2 border-t border-neutral-800/80">
@@ -989,43 +1175,60 @@ export default function App() {
               </div>
             </div>
 
-            <button
-              type="button"
-              onClick={() => {
-                sfxPlay('click');
-                setAuthSyncModalOpen(true);
-              }}
-              className={`btn-press px-2.5 py-1.5 rounded-sm border text-[11px] font-bold flex items-center gap-1.5 shrink-0 ${
-                isCloudMode
-                  ? 'bg-cyan-500/10 hover:bg-cyan-500/20 border-cyan-400/45 text-cyan-300'
-                  : 'bg-amber-500/15 hover:bg-amber-500/25 border-amber-500/50 text-amber-300'
-              }`}
-              title="Status Akun & Cloud Sync"
-            >
-              {isCloudMode ? (
-                <>
-                  {user?.photoURL ? (
-                    <img
-                      src={user.photoURL}
-                      alt="Avatar"
-                      className="w-4 h-4 rounded-full"
-                      referrerPolicy="no-referrer"
-                    />
-                  ) : (
-                    <Cloud className="w-3.5 h-3.5" />
-                  )}
-                  <span className="hidden sm:inline max-w-[110px] truncate">
-                    {user?.displayName || 'CLOUD SYNC'}
-                  </span>
-                  <span className="sm:hidden">SYNC</span>
-                </>
-              ) : (
-                <>
-                  <CloudOff className="w-3.5 h-3.5" />
-                  <span>OFFLINE</span>
-                </>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {superAdminRole.isSuperAdmin && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    sfxPlay('click');
+                    setSuperAdminModalOpen(true);
+                  }}
+                  className="btn-press px-2.5 py-1.5 rounded-sm border bg-amber-400/15 hover:bg-amber-400/30 border-amber-400/70 text-amber-300 text-[11px] font-bold flex items-center gap-1.5 shrink-0"
+                  title="Buka Menu Superadmin"
+                >
+                  <Crown className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">SUPERADMIN</span>
+                </button>
               )}
-            </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  sfxPlay('click');
+                  setAuthSyncModalOpen(true);
+                }}
+                className={`btn-press px-2.5 py-1.5 rounded-sm border text-[11px] font-bold flex items-center gap-1.5 shrink-0 ${
+                  isCloudMode
+                    ? 'bg-cyan-500/10 hover:bg-cyan-500/20 border-cyan-400/45 text-cyan-300'
+                    : 'bg-amber-500/15 hover:bg-amber-500/25 border-amber-500/50 text-amber-300'
+                }`}
+                title="Status Akun & Cloud Sync"
+              >
+                {isCloudMode ? (
+                  <>
+                    {user?.photoURL ? (
+                      <img
+                        src={user.photoURL}
+                        alt="Avatar"
+                        className="w-4 h-4 rounded-full"
+                        referrerPolicy="no-referrer"
+                      />
+                    ) : (
+                      <Cloud className="w-3.5 h-3.5" />
+                    )}
+                    <span className="hidden sm:inline max-w-[110px] truncate">
+                      {user?.displayName || 'CLOUD SYNC'}
+                    </span>
+                    <span className="sm:hidden">SYNC</span>
+                  </>
+                ) : (
+                  <>
+                    <CloudOff className="w-3.5 h-3.5" />
+                    <span>OFFLINE</span>
+                  </>
+                )}
+              </button>
+            </div>
           </div>
 
           {/* 5 Pity Counters */}
@@ -1193,7 +1396,7 @@ export default function App() {
           </div>
 
           {/* Action Buttons Row */}
-          <div className="w-full max-w-md grid grid-cols-3 gap-2">
+          <div className={`w-full max-w-md grid gap-2 ${superAdminRole.isSuperAdmin ? 'grid-cols-2 sm:grid-cols-4' : 'grid-cols-3'}`}>
             <button
               type="button"
               onClick={() => {
@@ -1224,6 +1427,18 @@ export default function App() {
             >
               ⚙️ ADMIN
             </button>
+            {superAdminRole.isSuperAdmin && (
+              <button
+                type="button"
+                onClick={() => {
+                  sfxPlay('click');
+                  setSuperAdminModalOpen(true);
+                }}
+                className="btn-press py-2.5 px-2 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/70 text-amber-300 text-xs font-bold tracking-wider"
+              >
+                👑 SUPERADMIN
+              </button>
+            )}
           </div>
 
           {/* Player Manager & Sound Toggle */}
@@ -1371,6 +1586,7 @@ export default function App() {
         onSaveQrUrl={handleSaveQrUrl}
         onSetLocalQr={handleSetLocalQr}
         onSetItemStock={(id, stk) => void handleSetItemStock(id, stk)}
+        onRenameItem={handleRenameItem}
         onAddItem={handleAddItem}
         onRemoveItem={handleRemoveItem}
         onResetHistoryOnly={handleResetHistoryOnly}
@@ -1394,6 +1610,17 @@ export default function App() {
         onImportLocalToCloud={() => void handleImportLocalToCloud()}
         onClose={() => setAuthSyncModalOpen(false)}
       />
+
+      {superAdminRole.isSuperAdmin && user && (
+        <SuperAdminModal
+          isOpen={superAdminModalOpen}
+          currentUid={user.uid}
+          isPrimarySuperAdmin={superAdminRole.isPrimary}
+          onShowAlert={showAlert}
+          onShowConfirm={showConfirm}
+          onClose={() => setSuperAdminModalOpen(false)}
+        />
+      )}
 
       <AkDialogModal dialog={dialog} onClose={() => setDialog(INITIAL_DIALOG)} />
     </div>
