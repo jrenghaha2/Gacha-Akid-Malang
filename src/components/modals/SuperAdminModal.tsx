@@ -4,7 +4,6 @@ import {
   CheckCircle2,
   Crown,
   Download,
-  Lock,
   Plus,
   RefreshCw,
   Search,
@@ -13,6 +12,7 @@ import {
   ShieldOff,
   Trash2,
   Unlock,
+  Wrench,
   XCircle,
 } from 'lucide-react';
 import {
@@ -263,11 +263,11 @@ export const SuperAdminModal: React.FC<SuperAdminModalProps> = ({
     sfxPlay('click');
     const nextState = !whitelistEnabled;
     onShowConfirm({
-      title: nextState ? 'Aktifkan Mode Whitelist Global?' : 'Nonaktifkan Mode Whitelist?',
+      title: nextState ? 'Aktifkan Mode Maintenance?' : 'Matikan Mode Maintenance?',
       message: nextState
-        ? 'Saat Mode Whitelist AKTIF:\n• Opsi "Mode Offline (Lokal)" akan disembunyikan (wajib login).\n• Pengguna yang sedang offline akan langsung diarahkan ke halaman login.\n• Hanya Superadmin & akun yang di-whitelist yang bisa masuk.'
-        : 'Mode Whitelist akan dimatikan. Semua akun dan Mode Offline akan kembali diizinkan masuk.',
-      confirmLabel: nextState ? 'AKTIFKAN WHITELIST' : 'MATIKAN WHITELIST',
+        ? 'Saat Mode Maintenance AKTIF:\n• Opsi "Mode Offline (Lokal)" akan disembunyikan (wajib login).\n• Pengguna yang sedang offline akan langsung diarahkan ke halaman login.\n• Akun di luar daftar izin maintenance akan melihat layar "Sistem Sedang Maintenance".'
+        : 'Mode Maintenance akan dimatikan. Semua akun dan Mode Offline akan kembali bisa mengakses situs seperti biasa.',
+      confirmLabel: nextState ? 'AKTIFKAN MAINTENANCE' : 'MATIKAN MAINTENANCE',
       danger: nextState,
       onConfirm: async () => {
         setGlobalToggleBusy(true);
@@ -277,7 +277,7 @@ export const SuperAdminModal: React.FC<SuperAdminModalProps> = ({
           await loadAccounts();
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
-          onShowAlert('Gagal Mengubah Mode Whitelist', msg.slice(0, 240));
+          onShowAlert('Gagal Mengubah Mode Maintenance', msg.slice(0, 240));
         } finally {
           setGlobalToggleBusy(false);
         }
@@ -295,7 +295,7 @@ export const SuperAdminModal: React.FC<SuperAdminModalProps> = ({
       await loadAccounts();
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      onShowAlert('Gagal Mengubah Status Whitelist', msg.slice(0, 240));
+      onShowAlert('Gagal Mengubah Akses Maintenance', msg.slice(0, 240));
     } finally {
       setWhitelistBusyKey(null);
     }
@@ -318,7 +318,7 @@ export const SuperAdminModal: React.FC<SuperAdminModalProps> = ({
       await loadAccounts();
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      onShowAlert('Gagal Menambah Whitelist', msg.slice(0, 240));
+      onShowAlert('Gagal Menambah Akses Maintenance', msg.slice(0, 240));
     } finally {
       setAddingWlEmail(false);
     }
@@ -327,9 +327,9 @@ export const SuperAdminModal: React.FC<SuperAdminModalProps> = ({
   const handleDeleteWhitelistEntry = (entry: WhitelistEntry) => {
     sfxPlay('click');
     onShowConfirm({
-      title: 'Hapus Email dari Whitelist?',
-      message: `Cabut akses whitelist untuk "${entry.email}"?`,
-      confirmLabel: 'HAPUS WHITELIST',
+      title: 'Cabut Akses Maintenance Email?',
+      message: `Cabut izin bypass maintenance untuk "${entry.email}"? Saat Mode Maintenance aktif, akun ini akan melihat halaman maintenance.`,
+      confirmLabel: 'CABUT AKSES',
       danger: true,
       onConfirm: async () => {
         setWhitelistBusyKey(entry.id);
@@ -339,7 +339,7 @@ export const SuperAdminModal: React.FC<SuperAdminModalProps> = ({
           await loadAccounts();
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
-          onShowAlert('Gagal Menghapus Whitelist', msg.slice(0, 240));
+          onShowAlert('Gagal Mencabut Akses Maintenance', msg.slice(0, 240));
         } finally {
           setWhitelistBusyKey(null);
         }
@@ -354,7 +354,7 @@ export const SuperAdminModal: React.FC<SuperAdminModalProps> = ({
     onShowConfirm({
       title: willGrant ? 'Angkat Jadi Superadmin?' : 'Cabut Akses Superadmin?',
       message: willGrant
-        ? `Akun "${acc.displayName}" (${acc.email || acc.uid}) akan bisa melihat detail & revenue semua akun lain, mengatur whitelist, dan mengedit stok jarak jauh. Lanjutkan?`
+        ? `Akun "${acc.displayName}" (${acc.email || acc.uid}) akan bisa melihat detail & revenue semua akun lain, mengatur Mode Maintenance, dan mengedit stok jarak jauh. Lanjutkan?`
         : `Cabut hak akses Superadmin dari "${acc.displayName}" (${acc.email || acc.uid})?`,
       confirmLabel: willGrant ? 'ANGKAT SUPERADMIN' : 'CABUT AKSES',
       danger: !willGrant,
@@ -395,7 +395,7 @@ export const SuperAdminModal: React.FC<SuperAdminModalProps> = ({
         'Nama',
         'Email',
         'Role',
-        'Whitelist',
+        'Akses Maintenance',
         'Total Penghasilan (Rp)',
         'Kontribusi (%)',
         'Total Pull',
@@ -413,7 +413,7 @@ export const SuperAdminModal: React.FC<SuperAdminModalProps> = ({
           a.displayName,
           a.email || '-',
           a.isPrimarySuperAdmin ? 'Superadmin Utama' : a.isExtraSuperAdmin ? 'Superadmin' : 'Akun Biasa',
-          a.whitelisted ? 'WHITELISTED' : 'TIDAK',
+          a.whitelisted ? 'BYPASS MAINTENANCE' : 'MAINTENANCE',
           a.totalRevenue,
           `${sharePct}%`,
           a.totalPulls,
@@ -476,8 +476,8 @@ export const SuperAdminModal: React.FC<SuperAdminModalProps> = ({
               <Crown className="w-3.5 h-3.5 shrink-0" />
               <span>// ZEROTH OVERWATCH // {isPrimarySuperAdmin ? 'PRIMARY SUPERADMIN' : 'SUPERADMIN'}</span>
               {whitelistEnabled && (
-                <span className="px-1.5 py-0.5 bg-red-500/25 border border-red-400/60 text-red-300 text-[9px] font-bold">
-                  🔒 WHITELIST AKTIF
+                <span className="px-1.5 py-0.5 bg-amber-500/25 border border-amber-400/60 text-amber-300 text-[9px] font-bold">
+                  🔧 MAINTENANCE AKTIF
                 </span>
               )}
             </div>
@@ -512,8 +512,8 @@ export const SuperAdminModal: React.FC<SuperAdminModalProps> = ({
                     {
                       id: 'whitelist',
                       label: whitelistEnabled
-                        ? `🔒 WHITELIST AKTIF (${globalTotals.whitelistedCount + pendingWhitelistEmails.length})`
-                        : `🛡️ WHITELIST (${globalTotals.whitelistedCount + pendingWhitelistEmails.length})`,
+                        ? `🔧 MAINTENANCE AKTIF (${globalTotals.whitelistedCount + pendingWhitelistEmails.length})`
+                        : `🔧 MAINTENANCE (${globalTotals.whitelistedCount + pendingWhitelistEmails.length})`,
                     },
                   ] as Array<{ id: MainTab; label: string }>
                 ).map((t) => (
@@ -581,28 +581,28 @@ export const SuperAdminModal: React.FC<SuperAdminModalProps> = ({
                     </div>
                   </div>
 
-                  {/* Whitelist quick status banner */}
+                  {/* Maintenance quick status banner */}
                   <div
                     className={`px-3.5 py-2.5 rounded-sm border flex flex-wrap items-center justify-between gap-2 text-xs ${
                       whitelistEnabled
-                        ? 'bg-red-500/15 border-red-400/50 text-red-200'
+                        ? 'bg-amber-500/15 border-amber-400/50 text-amber-100'
                         : 'bg-neutral-900/80 border-neutral-800 text-neutral-300'
                     }`}
                   >
                     <div className="flex items-center gap-2">
                       {whitelistEnabled ? (
-                        <Lock className="w-4 h-4 text-red-400 shrink-0" />
+                        <Wrench className="w-4 h-4 text-amber-400 shrink-0" />
                       ) : (
                         <Unlock className="w-4 h-4 text-neutral-400 shrink-0" />
                       )}
                       <span>
                         {whitelistEnabled ? (
                           <>
-                            <strong className="text-red-300">Mode Whitelist AKTIF:</strong> Mode Offline dimatikan, hanya Superadmin & akun whitelisted yang boleh masuk.
+                            <strong className="text-amber-300">Mode Maintenance AKTIF:</strong> Mode Offline dimatikan, akun tanpa akses bypass akan melihat halaman maintenance.
                           </>
                         ) : (
                           <>
-                            Mode Whitelist sedang <strong className="text-neutral-200">NONAKTIF</strong> (login terbuka & Mode Offline aktif).
+                            Mode Maintenance sedang <strong className="text-neutral-200">NONAKTIF</strong> (situs terbuka untuk semua & Mode Offline aktif).
                           </>
                         )}
                       </span>
@@ -615,7 +615,7 @@ export const SuperAdminModal: React.FC<SuperAdminModalProps> = ({
                       }}
                       className="btn-press px-2.5 py-1 bg-amber-400/15 hover:bg-amber-400/30 border border-amber-400/50 text-amber-300 text-[10px] font-bold shrink-0"
                     >
-                      ATUR WHITELIST →
+                      ATUR MAINTENANCE →
                     </button>
                   </div>
 
@@ -696,7 +696,7 @@ export const SuperAdminModal: React.FC<SuperAdminModalProps> = ({
                                           : 'bg-neutral-800 border-neutral-700 text-neutral-400'
                                       }`}
                                     >
-                                      {acc.whitelisted ? '✓ WHITELISTED' : 'NON-WHITELIST'}
+                                      {acc.whitelisted ? '✓ BYPASS MAINTENANCE' : 'MAINTENANCE'}
                                     </span>
                                   )}
                                 </div>
@@ -745,17 +745,17 @@ export const SuperAdminModal: React.FC<SuperAdminModalProps> = ({
                                         ? 'bg-emerald-500/20 hover:bg-red-600/25 border-emerald-400/50 hover:border-red-400/50 text-emerald-300 hover:text-red-300'
                                         : 'bg-neutral-800 hover:bg-emerald-500/25 border-neutral-600 hover:border-emerald-400/50 text-neutral-300 hover:text-emerald-300'
                                     }`}
-                                    title={acc.whitelisted ? 'Cabut akun dari whitelist' : 'Masukkan akun ke whitelist'}
+                                    title={acc.whitelisted ? 'Cabut izin bypass maintenance' : 'Izinkan masuk saat maintenance'}
                                   >
                                     {acc.whitelisted ? (
                                       <>
                                         <ShieldCheck className="w-3 h-3" />
-                                        <span>CABUT WHITELIST</span>
+                                        <span>CABUT AKSES</span>
                                       </>
                                     ) : (
                                       <>
-                                        <Shield className="w-3 h-3" />
-                                        <span>WHITELIST AKUN</span>
+                                        <Wrench className="w-3 h-3" />
+                                        <span>IZINKAN SAAT MT</span>
                                       </>
                                     )}
                                   </button>
@@ -988,32 +988,32 @@ export const SuperAdminModal: React.FC<SuperAdminModalProps> = ({
                 </div>
               )}
 
-              {/* TAB 3: WHITELIST ACCESS CONTROL */}
+              {/* TAB 3: MAINTENANCE MODE ACCESS CONTROL */}
               {mainTab === 'whitelist' && (
                 <div className="space-y-4">
-                  {/* Global Whitelist Master Switch */}
+                  {/* Global Maintenance Mode Master Switch */}
                   <div
                     className={`p-4 rounded-sm border space-y-3 ${
                       whitelistEnabled
-                        ? 'bg-red-500/15 border-red-400/60'
+                        ? 'bg-amber-500/15 border-amber-400/60'
                         : 'bg-[#161a22] border-amber-500/35'
                     }`}
                   >
                     <div className="flex flex-wrap items-center justify-between gap-3">
                       <div className="space-y-1">
                         <div className="font-mono-tech text-[10px] tracking-widest uppercase text-amber-400">
-                          // ZEROTH GATEKEEPER // GLOBAL ACCESS POLICY
+                          // ZEROTH SYSTEM CONTROL // MAINTENANCE POLICY
                         </div>
                         <div className="text-base font-bold text-white flex items-center gap-2">
                           {whitelistEnabled ? (
                             <>
-                              <Lock className="w-4 h-4 text-red-400" />
-                              <span>MODE WHITELIST GLOBAL: AKTIF</span>
+                              <Wrench className="w-4 h-4 text-amber-400" />
+                              <span>MODE MAINTENANCE GLOBAL: AKTIF</span>
                             </>
                           ) : (
                             <>
                               <Unlock className="w-4 h-4 text-emerald-400" />
-                              <span>MODE WHITELIST GLOBAL: NONAKTIF</span>
+                              <span>MODE MAINTENANCE GLOBAL: NONAKTIF</span>
                             </>
                           )}
                         </div>
@@ -1026,18 +1026,18 @@ export const SuperAdminModal: React.FC<SuperAdminModalProps> = ({
                         className={`btn-press px-4 py-2.5 text-xs font-bold tracking-wider border flex items-center gap-2 disabled:opacity-50 ${
                           whitelistEnabled
                             ? 'bg-emerald-500/20 hover:bg-emerald-500/35 border-emerald-400/60 text-emerald-200'
-                            : 'bg-red-600 hover:bg-red-500 border-red-400 text-white'
+                            : 'bg-amber-500 hover:bg-amber-400 border-amber-300 text-neutral-950'
                         }`}
                       >
                         {whitelistEnabled ? (
                           <>
                             <Unlock className="w-4 h-4" />
-                            <span>{globalToggleBusy ? 'MENYIMPAN...' : 'MATIKAN MODE WHITELIST'}</span>
+                            <span>{globalToggleBusy ? 'MENYIMPAN...' : 'MATIKAN MODE MAINTENANCE'}</span>
                           </>
                         ) : (
                           <>
-                            <Lock className="w-4 h-4" />
-                            <span>{globalToggleBusy ? 'MENYIMPAN...' : 'AKTIFKAN MODE WHITELIST'}</span>
+                            <Wrench className="w-4 h-4" />
+                            <span>{globalToggleBusy ? 'MENYIMPAN...' : 'AKTIFKAN MODE MAINTENANCE'}</span>
                           </>
                         )}
                       </button>
@@ -1045,14 +1045,14 @@ export const SuperAdminModal: React.FC<SuperAdminModalProps> = ({
 
                     <div className="text-xs text-neutral-300 leading-relaxed bg-[#0c0f14]/80 border border-neutral-800 p-3 space-y-1">
                       <div>
-                        • Saat <strong className="text-red-300">AKTIF</strong>: tombol{' '}
+                        • Saat <strong className="text-amber-300">AKTIF</strong>: tombol{' '}
                         <strong className="text-white">Mode Offline (Lokal)</strong> otomatis hilang dan pengguna wajib login.
                       </div>
                       <div>
                         • Pengguna yang sedang berada di Mode Offline akan langsung diarahkan ke layar login secara real-time.
                       </div>
                       <div>
-                        • Hanya <strong className="text-amber-300">Superadmin</strong> dan akun/email yang ada di daftar whitelist yang diizinkan mengakses aplikasi & database Firestore.
+                        • Akun di luar daftar akses bypass akan melihat layar <strong className="text-amber-300">"Sistem Sedang Maintenance"</strong>, sementara <strong className="text-emerald-300">Superadmin</strong> & akun berizin tetap bisa masuk normal.
                       </div>
                     </div>
                   </div>
@@ -1061,7 +1061,7 @@ export const SuperAdminModal: React.FC<SuperAdminModalProps> = ({
                   <form onSubmit={handleAddWhitelistEmail} className="admin-row space-y-2.5">
                     <div className="text-xs font-bold text-amber-400 uppercase tracking-wider flex items-center gap-1.5">
                       <Plus className="w-3.5 h-3.5" />
-                      <span>Tambah Email ke Whitelist (Bisa Sebelum Akun Login Pertama Kali)</span>
+                      <span>Tambah Email Akses Bypass Maintenance (Bisa Sebelum Login Pertama Kali)</span>
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                       <input
@@ -1087,16 +1087,16 @@ export const SuperAdminModal: React.FC<SuperAdminModalProps> = ({
                         className="btn-press py-2 px-3 bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-neutral-950 text-xs font-bold tracking-wider flex items-center justify-center gap-1.5"
                       >
                         <ShieldCheck className="w-4 h-4" />
-                        <span>{addingWlEmail ? 'MENYIMPAN...' : '+ WHITELIST EMAIL'}</span>
+                        <span>{addingWlEmail ? 'MENYIMPAN...' : '+ IZINKAN EMAIL'}</span>
                       </button>
                     </div>
                   </form>
 
-                  {/* Registered Accounts Whitelist Matrix */}
+                  {/* Registered Accounts Maintenance Bypass Matrix */}
                   <div className="space-y-2">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="text-xs font-bold text-cyan-400 uppercase tracking-wider">
-                        🛡️ Status Whitelist Per Akun Terdaftar ({accounts.length})
+                        🔧 Akses Bypass Maintenance Per Akun Terdaftar ({accounts.length})
                       </div>
                       <div className="relative w-full sm:w-64">
                         <Search className="w-3.5 h-3.5 text-neutral-500 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -1127,11 +1127,11 @@ export const SuperAdminModal: React.FC<SuperAdminModalProps> = ({
                                   </span>
                                 ) : acc.whitelisted ? (
                                   <span className="font-mono-tech text-[9px] px-1.5 py-0.5 bg-emerald-500/20 border border-emerald-400/50 text-emerald-300 font-bold">
-                                    ✓ DIIZINKAN
+                                    ✓ BYPASS MAINTENANCE
                                   </span>
                                 ) : (
-                                  <span className="font-mono-tech text-[9px] px-1.5 py-0.5 bg-red-500/20 border border-red-500/40 text-red-300 font-bold">
-                                    ✕ DITOLAK SAAT AKTIF
+                                  <span className="font-mono-tech text-[9px] px-1.5 py-0.5 bg-amber-500/15 border border-amber-500/40 text-amber-300 font-bold">
+                                    🔧 LIHAT LAYAR MAINTENANCE
                                   </span>
                                 )}
                               </div>
@@ -1174,7 +1174,7 @@ export const SuperAdminModal: React.FC<SuperAdminModalProps> = ({
                   {pendingWhitelistEmails.length > 0 && (
                     <div className="space-y-2 pt-2 border-t border-neutral-800">
                       <div className="text-xs font-bold text-amber-300 uppercase tracking-wider">
-                        ⏳ Email Pre-Approved (Belum Pernah Login) ({pendingWhitelistEmails.length})
+                        ⏳ Email Akses Maintenance (Belum Pernah Login) ({pendingWhitelistEmails.length})
                       </div>
                       <div className="space-y-1.5">
                         {pendingWhitelistEmails.map((entry) => (

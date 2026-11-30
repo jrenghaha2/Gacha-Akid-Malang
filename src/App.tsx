@@ -9,7 +9,7 @@ import {
   updateProfile,
   User,
 } from 'firebase/auth';
-import { Cloud, CloudOff, Crown, Lock, LogIn, LogOut, RefreshCw, Volume2, VolumeX } from 'lucide-react';
+import { Cloud, CloudOff, Crown, LogIn, LogOut, RefreshCw, Volume2, VolumeX, Wrench } from 'lucide-react';
 import { auth, googleProvider } from './firebase';
 import {
   AccessControlState,
@@ -959,40 +959,45 @@ export default function App() {
     );
   }
 
-  // 2. Whitelist Blocked Screen (when Whitelist Mode is active & logged-in user is not whitelisted)
+  // 2. Maintenance Screen (shown to non-authorized accounts while Maintenance Mode is active)
   if (user && accessControl.whitelistEnabled && !superAdminRole.isSuperAdmin && !isWhitelistedUser) {
     return (
       <div className="min-h-[100dvh] bg-[#0a0c0f] ak-grid-bg relative flex items-center justify-center p-4 overflow-y-auto">
         <div className="ak-scanline" />
-        <div className="relative z-10 w-full max-w-md ak-cut bg-[#12151a]/95 border border-red-500/60 shadow-2xl overflow-hidden my-4">
-          <div className="h-1.5 w-full bg-gradient-to-r from-red-600 via-orange-500 to-red-600" />
+        <div className="relative z-10 w-full max-w-md ak-cut bg-[#12151a]/95 border border-amber-500/60 shadow-2xl overflow-hidden my-4">
+          <div className="ak-hazard-strip" />
           <div className="p-6 sm:p-7 text-center space-y-4">
-            <div className="font-mono-tech text-[10px] tracking-[0.22em] text-red-400 uppercase">
-              // ZEROTH ACCESS CONTROL // WHITELIST REQUIRED
+            <div className="font-mono-tech text-[10px] tracking-[0.22em] text-amber-400 uppercase">
+              // ZEROTH SYSTEM STATUS // SCHEDULED MAINTENANCE
             </div>
 
-            <div className="mx-auto w-14 h-14 rounded-sm bg-red-500/15 border border-red-500/50 flex items-center justify-center text-red-400">
-              <Lock className="w-7 h-7" />
+            <div className="mx-auto w-14 h-14 rounded-sm bg-amber-500/15 border border-amber-400/50 flex items-center justify-center text-amber-400">
+              <Wrench className="w-7 h-7" />
             </div>
 
             <div>
               <h1 className="text-xl sm:text-2xl font-bold tracking-widest text-white uppercase">
-                AKSES DIBATASI
+                SISTEM SEDANG MAINTENANCE
               </h1>
               <p className="text-xs text-neutral-400 mt-1.5 leading-relaxed">
-                <strong className="text-red-300">Mode Whitelist</strong> sedang diaktifkan oleh Superadmin. Akun Anda belum terdaftar pada daftar whitelist untuk mengakses terminal ini.
+                Terminal <strong className="text-amber-300">GACHA AKID MALANG</strong> sedang menjalani pemeliharaan dan pembaruan server berkala. Layanan akan kembali normal setelah proses maintenance selesai.
               </p>
             </div>
 
             <div className="p-3 bg-[#0c0f14] border border-neutral-800 rounded-sm text-left font-mono-tech text-[11px] space-y-1">
-              <div className="text-neutral-500 text-[10px] uppercase">Akun Login Saat Ini:</div>
-              <div className="text-white font-bold truncate">{user.displayName || 'Operator'}</div>
-              <div className="text-cyan-300 truncate">{user.email || '(Tanpa email)'}</div>
-              <div className="text-neutral-500 text-[10px] truncate">UID: {user.uid}</div>
+              <div className="flex items-center justify-between text-[10px]">
+                <span className="text-neutral-500 uppercase">Status Server:</span>
+                <span className="text-amber-400 font-bold">● MAINTENANCE</span>
+              </div>
+              <div className="border-t border-neutral-800/80 pt-1.5 mt-1">
+                <div className="text-neutral-500 text-[10px] uppercase">Sesi Akun:</div>
+                <div className="text-white font-bold truncate">{user.displayName || 'Operator'}</div>
+                <div className="text-cyan-300 truncate">{user.email || '(Tanpa email)'}</div>
+              </div>
             </div>
 
             <p className="text-[11px] text-neutral-400">
-              Hubungi Superadmin untuk menambahkan email Anda ke daftar whitelist. Setelah disetujui, halaman ini akan otomatis terbuka.
+              Mohon tunggu sebentar. Halaman ini akan otomatis terbuka begitu maintenance selesai.
             </p>
 
             <div className="space-y-2 pt-1">
@@ -1005,7 +1010,7 @@ export default function App() {
                 className="btn-press w-full py-2.5 px-4 bg-amber-400 hover:bg-amber-300 text-neutral-950 font-bold text-xs tracking-widest flex items-center justify-center gap-2"
               >
                 <RefreshCw className="w-4 h-4" />
-                <span>CEK ULANG AKSES</span>
+                <span>CEK STATUS MAINTENANCE</span>
               </button>
 
               <button
@@ -1015,7 +1020,7 @@ export default function App() {
                   sfxPlay('click');
                   void handleSignOut();
                 }}
-                className="btn-press w-full py-2.5 px-4 bg-red-600/20 hover:bg-red-600/35 border border-red-500/50 text-red-300 font-bold text-xs tracking-wider flex items-center justify-center gap-2"
+                className="btn-press w-full py-2.5 px-4 bg-neutral-800 hover:bg-neutral-700 border border-neutral-600 text-neutral-200 font-bold text-xs tracking-wider flex items-center justify-center gap-2"
               >
                 <LogOut className="w-4 h-4" />
                 <span>KELUAR / GANTI AKUN</span>
@@ -1029,7 +1034,7 @@ export default function App() {
     );
   }
 
-  // 3. Firebase Login Gateway (when signed out & offline mode is off or disabled by Whitelist Mode)
+  // 3. Firebase Login Gateway (when signed out & offline mode is off or disabled by Maintenance Mode)
   if (!user && (!offlineMode || accessControl.whitelistEnabled)) {
     return (
       <div className="min-h-[100dvh] bg-[#0a0c0f] ak-grid-bg relative flex items-center justify-center p-4 overflow-y-auto">
@@ -1060,11 +1065,11 @@ export default function App() {
             </div>
 
             {accessControl.whitelistEnabled && (
-              <div className="p-3 rounded-sm bg-red-500/15 border border-red-400/50 text-left flex items-start gap-2.5 text-xs">
-                <Lock className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
-                <div className="text-red-200 leading-relaxed">
-                  <strong className="text-red-300">Mode Whitelist Aktif:</strong> Wajib login menggunakan akun yang
-                  diizinkan Superadmin. Mode Offline dinonaktifkan.
+              <div className="p-3 rounded-sm bg-amber-500/15 border border-amber-400/50 text-left flex items-start gap-2.5 text-xs">
+                <Wrench className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                <div className="text-amber-100 leading-relaxed">
+                  <strong className="text-amber-300">Server Dalam Maintenance:</strong> Sistem sedang dalam pemeliharaan
+                  berkala. Silakan login untuk melanjutkan atau mengecek status layanan.
                 </div>
               </div>
             )}
