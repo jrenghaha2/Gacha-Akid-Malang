@@ -282,8 +282,8 @@ service cloud.firestore {
 
     // ==================== ADMINS COLLECTION ====================
     match /admins/{adminId} {
-      allow get: if isEmailVerified() && isValidId(adminId) && (request.auth.uid == adminId || isPrimarySuperAdmin());
-      allow list: if isPrimarySuperAdmin();
+      allow get: if isValidId(adminId) && (isSuperAdmin() || (isEmailVerified() && request.auth.uid == adminId));
+      allow list: if isSuperAdmin();
       allow create: if isValidId(adminId)
         && isValidAdminRecord(incoming(), adminId)
         && incoming().createdAt == request.time

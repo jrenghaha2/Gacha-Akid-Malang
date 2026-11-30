@@ -1065,21 +1065,19 @@ export async function fetchAllAccountsForSuperAdmin(isPrimary: boolean): Promise
 
   let adminRecords: AdminRecord[] = [];
   const extraAdminUidSet = new Set<string>();
-  if (isPrimary) {
-    try {
-      const adminSnaps = await getDocs(collection(db, 'admins'));
-      adminRecords = adminSnaps.docs.map((d) => {
-        const data = d.data();
-        extraAdminUidSet.add(d.id);
-        return {
-          uid: d.id,
-          email: String(data.email || ''),
-          displayName: String(data.displayName || 'Superadmin'),
-        };
-      });
-    } catch {
-      // ignore if empty or restricted
-    }
+  try {
+    const adminSnaps = await getDocs(collection(db, 'admins'));
+    adminRecords = adminSnaps.docs.map((d) => {
+      const data = d.data();
+      extraAdminUidSet.add(d.id);
+      return {
+        uid: d.id,
+        email: String(data.email || ''),
+        displayName: String(data.displayName || 'Superadmin'),
+      };
+    });
+  } catch {
+    // ignore if empty or restricted
   }
 
   let whitelistEnabled = false;
